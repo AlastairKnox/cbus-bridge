@@ -361,6 +361,10 @@ def run(argv=None) -> int:
     def enqueue(operation, **options):
         return worker.submit(lambda lease: bridge.execute_queued(operation, lease), **options)
 
+    feedback_profiles = {
+        f'cbus/write/{profile.net}/{profile.app}/{profile.group}/feedback': profile
+        for profile in profiles.values() if profile.virtual_control_source is not None
+    }
     last_resync_admission = [float('-inf')]
 
     def on_message(client, userdata, msg):
@@ -402,6 +406,11 @@ def run(argv=None) -> int:
             return
         if msg.topic.startswith('cbus/write/') and msg.topic.endswith('/label'):
             bridge.dlt_labels.admit(msg.topic, bytes(msg.payload), enqueue)
+            return
+        if msg.topic in feedback_profiles:
+            profile, payload = feedback_profiles[msg.topic], bytes(msg.payload)
+            observed = bridge.virtual_controls.observation_count(profile)
+            enqueue(lambda: bridge.sync_virtual_level(profile, payload, observed), key=msg.topic)
             return
         if msg.topic in command_topics:
             topic, payload = msg.topic, bytes(msg.payload)

@@ -4,6 +4,9 @@ input_boolean:
   stereo_control_active:
     name: Stereo wall control active
     initial: false
+  stereo_external_queue:
+    name: Stereo queue started outside wall control
+    initial: false
 input_number:
   stereo_requested_volume:
     name: Stereo requested volume
@@ -19,7 +22,37 @@ input_text:
     name: Stereo playlist input cursor
     max: 255
     initial: '{"seq":-1,"seen":0}'
+template:
+- sensor:
+  - name: Stereo Music Assistant Playlist Name
+    unique_id: stereo_music_assistant_playlist_name
+    state: >
+      {% set title = state_attr('media_player.big_room', 'media_title') %}
+      {% if state_attr('media_player.big_room', 'media_content_type') == 'playlist'
+            and title is string %}
+        {{ (title | regex_replace('[^ -~]', '') | trim)[:16] or 'MA Queue' }}
+      {% else %}
+        MA Queue
+      {% endif %}
 script:
+  stereo_show_playlist_label:
+    alias: Stereo - Display playlist or Music Assistant queue
+    mode: restart
+    sequence:
+    - variables:
+        selected: '{{ states("input_select.stereo_playlist") }}'
+        title: '{{ states("sensor.stereo_music_assistant_playlist_name") }}'
+    - condition: template
+      value_template: '{{ selected in ["1970s", "1980s", "1990s", "2000s", "2010s", "Australian"] }}'
+    - action: mqtt.publish
+      data:
+        topic: cbus/write/254/56/91/label
+        payload: >
+          {{ {'text': ('MA Queue' if title in ['unknown', 'unavailable', ''] else title)
+                if is_state('input_boolean.stereo_external_queue', 'on') else selected,
+              'language': 1, 'variant': 1} | to_json }}
+        qos: 0
+        retain: false
   stereo_start_favourites:
     alias: Stereo - Start selected playlist safely
     mode: restart
@@ -75,6 +108,9 @@ script:
           ''library://playlist/53'') }}'
         media_type: playlist
         enqueue: replace
+    - action: input_boolean.turn_off
+      target:
+        entity_id: input_boolean.stereo_external_queue
     - wait_template: '{{ is_state(''media_player.big_room'', ''playing'') }}'
       timeout: 00:00:20
       continue_on_timeout: false
@@ -132,7 +168,7 @@ script:
     - action: mqtt.publish
       data:
         topic: cbus/write/254/56/91/label
-        payload: '{{ {''text'': selected, ''language'':1, ''variant'':1} | to_json }}'
+        payload: '{{ {"text": selected, "language": 1, "variant": 1} | to_json }}'
         qos: 0
         retain: false
     - condition: template
@@ -155,6 +191,9 @@ script:
           ''library://playlist/53'') }}'
         media_type: playlist
         enqueue: replace
+    - action: input_boolean.turn_off
+      target:
+        entity_id: input_boolean.stereo_external_queue
     - action: media_player.shuffle_set
       continue_on_error: true
       target:
@@ -168,6 +207,85 @@ script:
       data:
         repeat: all
 automation:
+- id: stereo_external_state_to_dlt
+  alias: Stereo - Mirror Music Assistant volume and power to DLT
+  mode: restart
+  triggers:
+  - trigger: state
+    entity_id: media_player.big_room
+    to: null
+  - trigger: state
+    entity_id: media_player.big_room
+    attribute: volume_level
+  - trigger: state
+    entity_id: media_player.media_room_zone2
+    to: null
+  - trigger: state
+    entity_id: sensor.stereo_music_assistant_playlist_name
+    to: null
+    id: playlist_metadata
+  - trigger: homeassistant
+    event: start
+  - trigger: mqtt
+    topic: cbus/bridge/availability
+    payload: online
+  actions:
+  - delay:
+      seconds: 1
+  - condition: state
+    entity_id: script.stereo_start_favourites
+    state: 'off'
+  - variables:
+      player: '{{ states("media_player.big_room") }}'
+      zone: '{{ states("media_player.media_room_zone2") }}'
+      active: '{{ is_state("input_boolean.stereo_control_active", "on") }}'
+      volume: '{{ state_attr("media_player.big_room", "volume_level") }}'
+  - choose:
+    - conditions: '{{ zone == "off" or player == "off" }}'
+      sequence:
+      - action: input_boolean.turn_off
+        target:
+          entity_id:
+          - input_boolean.stereo_control_active
+          - input_boolean.stereo_external_queue
+      - action: mqtt.publish
+        data:
+          topic: cbus/write/254/56/250/feedback
+          payload: '0'
+          qos: 0
+          retain: false
+      - action: script.turn_on
+        target:
+          entity_id: script.stereo_show_playlist_label
+    - conditions: >
+        {{ zone not in ['off', 'unknown', 'unavailable']
+           and (player in ['playing', 'paused'] or (player == 'idle' and active))
+           and volume is number and 0 <= volume <= 1 }}
+      sequence:
+      - action: mqtt.publish
+        data:
+          topic: cbus/write/254/56/250/feedback
+          payload: '{{ [1, [65, (volume * 100) | round(0) | int] | min] | max }}'
+          qos: 0
+          retain: false
+      - if:
+        - condition: template
+          value_template: '{{ not active }}'
+        then:
+        - action: input_boolean.turn_on
+          target:
+            entity_id:
+            - input_boolean.stereo_control_active
+            - input_boolean.stereo_external_queue
+      - if:
+        - condition: template
+          value_template: >
+            {{ not active or (trigger.id == 'playlist_metadata'
+                and is_state('input_boolean.stereo_external_queue', 'on')) }}
+        then:
+        - action: script.turn_on
+          target:
+            entity_id: script.stereo_show_playlist_label
 - id: stereo_virtual_wall_control
   alias: Stereo - Fresh eDLT controls via Music Assistant
   description: Process fresh session events, never retained light state or diagnostic history.
@@ -360,19 +478,19 @@ automation:
   actions:
   - action: script.turn_on
     target:
-      entity_id: script.stereo_playlist_apply
-    data:
-      variables:
-        play_selection: false
+      entity_id: script.stereo_show_playlist_label
 recorder:
   exclude:
     entities:
     - input_boolean.stereo_control_active
+    - input_boolean.stereo_external_queue
+    - sensor.stereo_music_assistant_playlist_name
     - input_number.stereo_requested_volume
     - input_text.stereo_control_last_event
     - script.stereo_start_favourites
     - input_text.stereo_playlist_rx_cursor
     - script.stereo_playlist_apply
+    - script.stereo_show_playlist_label
 input_select:
   stereo_playlist:
     name: Stereo playlist

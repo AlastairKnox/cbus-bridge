@@ -125,6 +125,31 @@ class VirtualTests(unittest.TestCase):
         self.b.publish_level(self.physical,100,source='ACK')
         self.assertFalse(any(c.args[0]==self.physical.level_state_topic for c in self.mqtt.publish.call_args_list))
 
+    def test_external_feedback_changes_display_without_an_on_or_off_action(self):
+        self.b.write_ramp_to_level = Mock(return_value=False)
+        self.b.write_off = Mock(return_value=True)
+        self.b.sync_virtual_level(self.p, b'30', 0)
+        self.assertEqual(self.events(), [])
+        self.b.write_ramp_to_level.return_value = True
+        self.b.sync_virtual_level(self.p, b'30', 0)
+        self.assertEqual(self.levels(), ['30'])
+        self.assertEqual(self.events()[-1]['origin'], 'external_feedback')
+        self.assertEqual(self.events()[-1]['action'], 'feedback')
+        self.b.sync_virtual_level(self.p, b'0', 0)
+        self.assertEqual(self.levels(), ['30', '0'])
+        self.assertEqual(self.events()[-1]['action'], 'feedback')
+        self.command(0x79)
+        self.assertEqual(self.events()[-1]['action'], 'on')
+
+    def test_feedback_ignores_stale_or_invalid_requests_and_physical_groups(self):
+        self.b.write_ramp_to_level = Mock(return_value=True)
+        self.command(0x79)
+        self.b.sync_virtual_level(self.p, b'30', 0)
+        for value in (b'101', b'-1', b'30 hello', b''):
+            self.b.sync_virtual_level(self.p, value, 1)
+        self.b.sync_virtual_level(self.physical, b'30', 0)
+        self.b.write_ramp_to_level.assert_not_called()
+
     def test_mqtt_explicit_stop_and_fixed_rate_work_but_duration_never_requests_physical_state(self):
         self.command(0x79);self.b.write_ramp_to_level=Mock(return_value=True)
         self.b.handle_mqtt_command(self.p.level_command_topic,b'{"level":0,"ramp_seconds":4}')

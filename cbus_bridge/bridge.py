@@ -769,6 +769,23 @@ class CbusMqttBridge:
     # ----------------------------
     # MQTT command handling (publish ONLY on ACK success)
     # ----------------------------
+    def sync_virtual_level(self, profile: GroupProfile, payload: bytes, observed: int) -> None:
+        """Mirror an external controller's level without emitting a user action."""
+        if profile.virtual_control_source is None or not re.fullmatch(rb'(?:0|[1-9][0-9]{0,2})', payload):
+            return
+        percent = int(payload)
+        if percent > profile.pct_scale:
+            return
+        target = pct_to_level255(percent, profile.pct_scale)
+        if not self.virtual_controls.feedback_needed(profile, target, observed):
+            return
+        cmd = RAMP_CODES[0] if target else 0x01
+        ok = (self.write_ramp_to_level(profile.app, profile.group, target, cmd)
+              if target else self.write_off(profile.app, profile.group))
+        if ok:
+            self._guarded(lambda: self.virtual_controls.acknowledge(
+                profile.app, profile.group, cmd, target, origin='external_feedback'), expire=False)
+
     def handle_mqtt_command(self, topic: str, payload: bytes) -> None:
         text = payload.decode("utf-8", errors="ignore").strip()
         LOG.info("MQTT %s payload=%r", topic, text)
@@ -1247,7 +1264,7 @@ class VirtualControls:
         with self.lock:
             self.bridge._command_local.virtual_token=(app,group,self.session,self.observations[(app,group)]) if (app,group) in self.profiles else None
 
-    def acknowledge(self,app,group,cmd,level):
+    def acknowledge(self,app,group,cmd,level,*,origin='transmitted_command'):
         with self.lock:
             token=getattr(self.bridge._command_local,'virtual_token',None)
             if token and token[:2]==(app,group):
@@ -1255,7 +1272,18 @@ class VirtualControls:
                 if token[2:]!=(self.session,self.observations[(app,group)]):
                     self.bridge.diagnostics.bump('virtual_control_superseded_acks_total')
                     return False
-            return self.command(app,group,cmd,level,origin='transmitted_command')
+            return self.command(app,group,cmd,level,origin=origin)
+
+    def observation_count(self, profile):
+        with self.lock:
+            return self.observations[(profile.app, profile.group)]
+
+    def feedback_needed(self, profile, target, observed):
+        key = (profile.app, profile.group)
+        with self.lock:
+            state = self.states.get(key, {})
+            return (self.active and self.observations[key] == observed
+                    and state.get('ramp') is None and state.get('level') != target)
 
     def availability_topic(self,p):return f'cbus/read/{p.net}/{p.app}/{p.group}/control_availability'
 
@@ -1345,7 +1373,7 @@ class VirtualControls:
                 return True
             s['level']=target;s['estimated']=False
             action='off' if target==0 else 'on' if not was_on else 'level'
-            if target!=before:self._emit(p,s,action)
+            if target!=before:self._emit(p,s,'feedback' if origin=='external_feedback' else action)
             return True
 
     def tick(self):

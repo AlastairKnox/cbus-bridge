@@ -68,6 +68,16 @@ if __name__=='__main__':
                 cni.send(frame(bytes([5,110,56,0,1,250])))
                 wait(lambda:broker.latest.get(level_topic)=='0');wait(lambda:event().get('action')=='off')
                 out['off_publishes_zero_and_stop_action']='passed'
+                feedback='cbus/write/254/56/250/feedback'
+                broker.command(feedback,'30')
+                wait(lambda:broker.latest.get(level_topic)=='30' and event().get('action')=='feedback')
+                assert event()['origin']=='external_feedback'
+                inject('056E380002FA6DEC')
+                wait(lambda:broker.latest.get(level_topic)=='43' and event().get('action')=='level')
+                assert event()['origin']=='observed_command'
+                broker.command(feedback,'0')
+                wait(lambda:broker.latest.get(level_topic)=='0' and event().get('action')=='feedback')
+                out['external_display_followed_by_wall_volume_and_external_off']='passed'
             except BaseException:
                 print(log.read_text(),file=sys.stderr);raise
             finally:

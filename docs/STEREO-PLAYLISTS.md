@@ -103,6 +103,23 @@ topic remains future work; this documentation does not claim it exists.
 
 ## Reusing the examples
 
+The optional stereo feedback automation needs bridge support for
+`cbus/write/254/56/250/feedback`. Deploy the bridge before replacing the HA
+package. The feedback topic accepts a bare integer on the group's percentage
+scale and works only for a configured virtual control. Like other writes it
+requires a live session, is never retained, and applies display state after
+CNI acknowledgement. Its `external_feedback` events never invoke stereo
+power, playlist or volume actions.
+
+Big Room playback started outside the wall mirrors its current volume
+(display range 1–65 while on) and enables wall dimming. Confirmed power off
+sets the wall display to zero. The playlist key shows its normal selection
+for wall playback. For external playback it uses a title only if the HA
+player explicitly reports playlist media; otherwise it shows `MA Queue`.
+Music Assistant's queue name or current track title does not identify the
+originating playlist. Direct changes to a queue while already playing
+cannot always be attributed to a playlist or to the wall.
+
 1. Back up the existing HA configuration. Adapt all entity IDs, source/group
    addresses, bridge opt-ins and playlist IDs to the intended installation.
 2. Keep just one copy of the package, one Stereo light and one independent cap.
